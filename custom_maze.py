@@ -6,6 +6,10 @@ from matplotlib.widgets import Button, RadioButtons
 from collections import deque
 import heapq
 import time
+from bfs_solver import bfs
+from dfs_solver import dfs
+from astar_solver import astar
+from qlearning_solver import q_learning, get_path_from_Q
 
 # ── Cấu hình ──────────────────────────────────────────────────────────────
 ROWS, COLS = 21, 21   # kích thước grid
@@ -62,36 +66,47 @@ class MazeEditor:
             label.set_fontsize(9)
         self.rb_mode.on_clicked(self._on_mode)
 
-        # --- chọn thuật toán ---
-        ax_algo = self.fig.add_axes([0.73, 0.44, 0.24, 0.22])
-        ax_algo.set_facecolor('#2d2d44')
-        self.rb_algo = RadioButtons(ax_algo, ('BFS', 'DFS', 'A*'),
-                                    activecolor='#3498DB')
-        ax_algo.set_title('Thuật toán', color='white', fontsize=10, pad=6)
-        for label in self.rb_algo.labels:
-            label.set_color('white')
-            label.set_fontsize(9)
-        self.rb_algo.on_clicked(self._on_algo)
+        # --- các nút thuật toán (4 nút) ---
+        ax_bfs = self.fig.add_axes([0.73, 0.62, 0.24, 0.06])
+        ax_bfs.set_facecolor('#27AE60')
+        self.btn_bfs = Button(ax_bfs, 'BFS', color=ax_bfs.get_facecolor(), hovercolor='#55C57A')
+        self.btn_bfs.on_clicked(self._solve_bfs)
+
+        ax_dfs = self.fig.add_axes([0.73, 0.54, 0.24, 0.06])
+        ax_dfs.set_facecolor('#F39C12')
+        self.btn_dfs = Button(ax_dfs, 'DFS', color=ax_dfs.get_facecolor(), hovercolor='#F7B955')
+        self.btn_dfs.on_clicked(self._solve_dfs)
+
+        ax_ast = self.fig.add_axes([0.73, 0.46, 0.24, 0.06])
+        ax_ast.set_facecolor('#3498DB')
+        self.btn_astar = Button(ax_ast, 'A*', color=ax_ast.get_facecolor(), hovercolor='#6FB4FF')
+        self.btn_astar.on_clicked(self._solve_astar)
+
+        ax_ql = self.fig.add_axes([0.73, 0.38, 0.24, 0.06])
+        ax_ql.set_facecolor('#E74C3C')
+        self.btn_qlearn = Button(ax_ql, 'Q-Learning', color=ax_ql.get_facecolor(), hovercolor='#FF7A7A')
+        self.btn_qlearn.on_clicked(self._solve_qlearning)
+
+        # nút chạy cả 4 thuật toán và so sánh
+        ax_compare = self.fig.add_axes([0.73, 0.29, 0.24, 0.06])
+        ax_compare.set_facecolor('#8E44AD')
+        self.btn_compare = Button(ax_compare, 'So sánh 4 thuật toán', color=ax_compare.get_facecolor(), hovercolor='#AA72D6')
+        self.btn_compare.on_clicked(self._compare_all)
 
         # --- nút bấm ---
         btn_style = {'hovercolor': '#555577'}
 
-        ax_solve = self.fig.add_axes([0.73, 0.33, 0.24, 0.07])
-        self.btn_solve = Button(ax_solve, '>> Giai maze', **btn_style)
-        ax_solve.set_facecolor('#27AE60')
-        self.btn_solve.on_clicked(self._solve)
-
-        ax_clear = self.fig.add_axes([0.73, 0.23, 0.24, 0.07])
+        ax_clear = self.fig.add_axes([0.73, 0.20, 0.24, 0.06])
         self.btn_clear = Button(ax_clear, 'X  Xoa duong di', **btn_style)
         ax_clear.set_facecolor('#E67E22')
         self.btn_clear.on_clicked(self._clear_path)
 
-        ax_reset = self.fig.add_axes([0.73, 0.13, 0.24, 0.07])
+        ax_reset = self.fig.add_axes([0.73, 0.12, 0.24, 0.06])
         self.btn_reset = Button(ax_reset, 'R  Reset toan bo', **btn_style)
         ax_reset.set_facecolor('#C0392B')
         self.btn_reset.on_clicked(self._reset)
 
-        ax_fill = self.fig.add_axes([0.73, 0.03, 0.24, 0.07])
+        ax_fill = self.fig.add_axes([0.73, 0.04, 0.24, 0.06])
         self.btn_fill = Button(ax_fill, 'O  Xoa het tuong', **btn_style)
         ax_fill.set_facecolor('#2980B9')
         self.btn_fill.on_clicked(self._fill_empty)
@@ -196,87 +211,125 @@ class MazeEditor:
     def _on_algo(self, label):
         self.algo = label
 
-    # ── Các thuật toán giải ───────────────────────────────────────────────
-    def _bfs(self):
-        maze, start, end = self.maze, self.start, self.end
-        queue   = deque([(start, [start])])
-        visited = set([start])
-        while queue:
-            (r,c), path = queue.popleft()
-            if (r,c) == end: return path, list(visited)
-            for dr,dc in [(-1,0),(1,0),(0,-1),(0,1)]:
-                nr,nc = r+dr, c+dc
-                if 0<=nr<ROWS and 0<=nc<COLS and maze[nr][nc]!=WALL \
-                   and (nr,nc) not in visited:
-                    visited.add((nr,nc))
-                    queue.append(((nr,nc), path+[(nr,nc)]))
-        return None, list(visited)
+    # Wrapper to run external solvers with a clean copy of maze
+    def _run_solver(self, solver_name):
+        # create binary maze (0 free, 1 wall) from current editor state
+        base = (self.maze == WALL).astype(int)
+        start, end = self.start, self.end
 
-    def _dfs(self):
-        maze, start, end = self.maze, self.start, self.end
-        stack   = [(start, [start])]
-        visited = set([start])
-        while stack:
-            (r,c), path = stack.pop()
-            if (r,c) == end: return path, list(visited)
-            for dr,dc in [(-1,0),(1,0),(0,-1),(0,1)]:
-                nr,nc = r+dr, c+dc
-                if 0<=nr<ROWS and 0<=nc<COLS and maze[nr][nc]!=WALL \
-                   and (nr,nc) not in visited:
-                    visited.add((nr,nc))
-                    stack.append(((nr,nc), path+[(nr,nc)]))
-        return None, list(visited)
-
-    def _astar(self):
-        maze, start, end = self.maze, self.start, self.end
-        def h(r,c): return abs(r-end[0]) + abs(c-end[1])
-        open_set = [(h(*start), 0, start, [start])]
-        visited  = {}
-        while open_set:
-            f,g,(r,c),path = heapq.heappop(open_set)
-            if (r,c) == end: return path, list(visited.keys())
-            if (r,c) in visited and visited[(r,c)]<=g: continue
-            visited[(r,c)] = g
-            for dr,dc in [(-1,0),(1,0),(0,-1),(0,1)]:
-                nr,nc = r+dr, c+dc
-                if 0<=nr<ROWS and 0<=nc<COLS and maze[nr][nc]!=WALL:
-                    ng = g+1
-                    heapq.heappush(open_set,(ng+h(nr,nc),ng,(nr,nc),path+[(nr,nc)]))
-        return None, list(visited.keys())
-
-    def _solve(self, event=None):
-        """Giải maze và tô màu kết quả."""
-        self._clear_path()  # xóa kết quả cũ
-
-        t0 = time.perf_counter()
-        if self.algo == 'BFS':
-            path, visited = self._bfs()
-        elif self.algo == 'DFS':
-            path, visited = self._dfs()
+        if solver_name == 'BFS':
+            t0 = time.perf_counter(); path, visited = bfs(base, start, end); elapsed = (time.perf_counter()-t0)*1000
+        elif solver_name == 'DFS':
+            t0 = time.perf_counter(); path, visited = dfs(base, start, end); elapsed = (time.perf_counter()-t0)*1000
+        elif solver_name == 'A*':
+            t0 = time.perf_counter(); path, visited = astar(base, start, end); elapsed = (time.perf_counter()-t0)*1000
+        elif solver_name == 'Q-Learning':
+            # train Q-learning then infer path
+            t0 = time.perf_counter(); Q, rewards = q_learning(base, start, end, episodes=3000); t_train = (time.perf_counter()-t0)
+            t0 = time.perf_counter(); path = get_path_from_Q(Q, base, start, end); elapsed = (time.perf_counter()-t0)*1000
+            visited = None
+            elapsed = elapsed + t_train*1000
         else:
-            path, visited = self._astar()
-        elapsed = (time.perf_counter() - t0) * 1000
+            return None, None, 0
 
+        return path, visited, elapsed
+
+    def _show_result(self, path, visited, algo, elapsed):
+        # clear previous path colors but keep walls
+        self._clear_path()
         if path is None:
-            self.status.set_text('❌ Không tìm được đường! Kiểm tra lại maze.')
+            self.status.set_text(f'❌ {algo}: Không tìm được đường!')
             self.status.set_color('#E74C3C')
-            self.fig.canvas.draw_idle()
-            return
+            self._draw(); return
 
-        # tô màu visited và path lên maze (không thay đổi dữ liệu gốc)
-        for r,c in visited:
-            if self.maze[r][c] == EMPTY and (r,c) not in (self.start, self.end):
-                self.maze[r][c] = VISIT
+        # mark visited
+        if visited:
+            for r,c in visited:
+                if self.maze[r][c] == EMPTY and (r,c) not in (self.start, self.end):
+                    self.maze[r][c] = VISIT
+        # mark path
         for r,c in path:
             if (r,c) not in (self.start, self.end):
                 self.maze[r][c] = PATH
 
-        self.status.set_text(
-            f'✅ {self.algo} | Path: {len(path)} bước | '
-            f'Visited: {len(visited)} ô | {elapsed:.2f}ms'
-        )
+        self.status.set_text(f'✅ {algo} | Path: {len(path)} bước | Visited: {len(visited) if visited else "N/A"} | {elapsed:.2f}ms')
         self.status.set_color('#2ECC71')
         self._draw()
+
+    # ── Các thuật toán giải ───────────────────────────────────────────────
+    # removed inline BFS/DFS/A* implementations in favor of solver modules
+
+    def _solve(self, event=None):
+        # kept for compatibility but now not used (individual buttons used instead)
+        return
+
+    # per-algo callbacks
+    def _solve_bfs(self, event=None):
+        path, visited, elapsed = self._run_solver('BFS')
+        self._show_result(path, visited, 'BFS', elapsed)
+
+    def _solve_dfs(self, event=None):
+        path, visited, elapsed = self._run_solver('DFS')
+        self._show_result(path, visited, 'DFS', elapsed)
+
+    def _solve_astar(self, event=None):
+        path, visited, elapsed = self._run_solver('A*')
+        self._show_result(path, visited, 'A*', elapsed)
+
+    def _solve_qlearning(self, event=None):
+        path, visited, elapsed = self._run_solver('Q-Learning')
+        self._show_result(path, visited, 'Q-Learning', elapsed)
+
+    def _compare_all(self, event=None):
+        # run BFS, DFS, A*, Q-Learning and show comparison plots and bar charts
+        base = (self.maze == WALL).astype(int)
+        start, end = self.start, self.end
+
+        # run three classical algorithms
+        t0 = time.time(); path_bfs, vis_bfs = bfs(base, start, end); t_bfs = (time.time()-t0)
+        t0 = time.time(); path_dfs, vis_dfs = dfs(base, start, end); t_dfs = (time.time()-t0)
+        t0 = time.time(); path_astar, vis_astar = astar(base, start, end); t_ast = (time.time()-t0)
+
+        # Q-Learning (train + infer)
+        t0 = time.time(); Q, rewards_log = q_learning(base, start, end, episodes=3000); t_train = (time.time()-t0)
+        t0 = time.time(); path_ql = get_path_from_Q(Q, base, start, end); t_ql = (time.time()-t0)
+
+        # 2x2 maze plots
+        fig, axes = plt.subplots(2,2, figsize=(12,12))
+        from maze_gen import plot_maze
+        configs = [
+            (path_bfs, vis_bfs, f'BFS | {len(path_bfs)} bước | {len(vis_bfs)} ô'),
+            (path_dfs, vis_dfs, f'DFS | {len(path_dfs)} bước | {len(vis_dfs)} ô'),
+            (path_astar, vis_astar, f'A*  | {len(path_astar)} bước | {len(vis_astar)} ô'),
+            (path_ql, None,      f'Q-Learning | {len(path_ql)} bước'),
+        ]
+        for ax, (path, vis, title) in zip(axes.flatten(), configs):
+            plot_maze(base, path=path, visited=vis, start=start, end=end, title=title, ax=ax)
+        plt.suptitle('So sánh 4 thuật toán giải mê cung', fontsize=14, fontweight='bold')
+        plt.tight_layout(); plt.show()
+
+        # quantitative comparison
+        algos = ['BFS','DFS','A*','Q-Learning']
+        colors = ['#3498DB', '#2ECC71', '#F39C12', '#E74C3C']
+        path_lens = [len(path_bfs), len(path_dfs), len(path_astar), len(path_ql)]
+        vis_counts = [len(vis_bfs), len(vis_dfs), len(vis_astar), 0]
+        times_ms = [t_bfs*1000, t_dfs*1000, t_ast*1000, (t_train+t_ql)*1000]
+
+        fig, axes = plt.subplots(1,3, figsize=(15,5))
+        bars = axes[0].bar(algos, path_lens, color=colors, edgecolor='black')
+        axes[0].set_title('Độ dài đường đi (bước)')
+        for bar, val in zip(bars, path_lens): axes[0].text(bar.get_x()+bar.get_width()/2, bar.get_height()+0.5, str(val), ha='center')
+
+        bars2 = axes[1].bar(algos[:3], vis_counts[:3], color=colors[:3], edgecolor='black')
+        axes[1].set_title('Số ô đã duyệt')
+        for bar, val in zip(bars2, vis_counts[:3]): axes[1].text(bar.get_x()+bar.get_width()/2, bar.get_height()+0.5, str(val), ha='center')
+
+        bars3 = axes[2].bar(algos, times_ms, color=colors, edgecolor='black')
+        axes[2].set_title('Thời gian chạy (ms)')
+        for bar, val in zip(bars3, times_ms): axes[2].text(bar.get_x()+bar.get_width()/2, bar.get_height()+0.0001, f'{val:.3f}', ha='center', fontsize=9)
+
+        plt.suptitle('So sánh hiệu suất 4 thuật toán', fontsize=14, fontweight='bold')
+        plt.tight_layout(); plt.show()
 
     def _clear_path(self, event=None):
         """Xóa đường đi và vùng đã duyệt, giữ nguyên tường."""
